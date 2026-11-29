@@ -116,7 +116,7 @@ def replay(sid, speed, start_min, duration_min, broker):
                 print(f"enviado {fmt_hhmm(seq)} de {total} (seq {seq})", flush=True)
 
         # fim da noite com qos 1 e espera o broker confirmar
-        end = {"event": "end_of_night", "last_seq": last}
+        end = build_end_message(first, last)
         info = client.publish(control_topic, json.dumps(end), qos=1)
         info.wait_for_publish(TIMEOUT_S)
         if not info.is_published():
@@ -127,8 +127,15 @@ def replay(sid, speed, start_min, duration_min, broker):
         client.loop_stop()
 
 
+def build_end_message(first, last):
+    return {"event": "end_of_night", "first_seq": first, "last_seq": last}
+
+
 # teste rapido sem broker: python iot/publisher.py --self-test
 def self_test():
+    assert build_end_message(0, 22469) == {"event": "end_of_night", "first_seq": 0, "last_seq": 22469}
+    assert build_end_message(3600, 3719) == {"event": "end_of_night", "first_seq": 3600, "last_seq": 3719}
+
     # exemplo do contrato 8.1: noite 002 comeca 00:11:04, seq 1532 -> 00:36:36
     assert sample_ts("00:11:04", 1532) == "2026-12-07T00:36:36-03:00"
     # virada da meia noite
