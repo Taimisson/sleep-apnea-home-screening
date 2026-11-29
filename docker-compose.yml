@@ -8,3 +8,10 @@ services:
       - "127.0.0.1:1883:1883"   # so a propria maquina acessa
     volumes:
       - ./iot/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+
+  # servidor fhir local (dados ficam so nesta maquina)
+  hapi:
+    image: hapiproject/hapi:latest
+    container_name: hapi
+    ports:
+      - "127.0.0.1:8080:8080"   # so a propria maquina acessa
