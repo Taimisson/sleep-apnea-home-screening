@@ -2,19 +2,24 @@
 
 Every code below is used by `fhir/fhir_gateway.py` or `dashboard/app.py`.
 
-**How they were checked (29/11/2026):** `CodeSystem/$lookup` on the HL7 terminology server `tx.fhir.org` (LOINC 2.83; SNOMED CT International Edition 2026-07-01). The display returned by the server is copied in the table. Each code also has the link to the official browser (loinc.org / SNOMED International browser) for a final manual check.
+**How they were checked:**
+
+1. Automatic lookup (29/11/2026): `CodeSystem/$lookup` on the HL7 terminology server `tx.fhir.org` (LOINC 2.83; SNOMED CT International Edition 2026-07-01). The display returned by the server is copied in the table.
+2. Manual check on the official sites (29/11/2026): each LOINC code on loinc.org and each SNOMED CT code on the SNOMED International browser, searching the code. All codes were found with the display shown in the table.
+
+The old SNOMED International browser address (`browser.ihtsdotools.org`) is no longer online (HTTP 410). snomed.org now links to https://snomedbrowser.org/, which has no direct link per concept, so the SNOMED codes are searched by number there.
 
 ## Standard codes
 
-| Concept | System | Code | Official display | Unit (UCUM) | Where it is used | Link |
-|---|---|---|---|---|---|---|
-| SpO₂ by pulse oximetry | LOINC | `59408-5` | Oxygen saturation in Arterial blood by Pulse oximetry | `%` | `Observation` (night SpO₂ summary) | https://loinc.org/59408-5 |
-| Oxygen desaturation index (ODI) | LOINC | `90567-9` | Oxygen desaturation index | `/h` | `Observation` (ODI3) | https://loinc.org/90567-9 |
-| Pulse rate | LOINC | `8867-4` | Heart rate | `/min` | not sent yet (the summary has no pulse aggregate) | https://loinc.org/8867-4 |
-| Obstructive sleep apnea | SNOMED CT | `78275009` | Obstructive sleep apnea syndrome | - | `RiskAssessment.prediction.outcome` | https://browser.ihtsdotools.org/?perspective=full&conceptId1=78275009 |
-| Sleep apnea | SNOMED CT | `73430006` | Sleep apnea | - | not used (kept as the broader concept) | https://browser.ihtsdotools.org/?perspective=full&conceptId1=73430006 |
-| Polysomnography | SNOMED CT | `60554003` | Polysomnography | - | `ServiceRequest.code` (referral) | https://browser.ihtsdotools.org/?perspective=full&conceptId1=60554003 |
-| Pulse oximeter (device) | SNOMED CT | `448703006` | Pulse oximeter | - | `Device.type` | https://browser.ihtsdotools.org/?perspective=full&conceptId1=448703006 |
+| Concept | System | Code | Official display | Unit (UCUM) | Where it is used | Official site | Accessed |
+|---|---|---|---|---|---|---|---|
+| SpO₂ by pulse oximetry | LOINC | `59408-5` | Oxygen saturation in Arterial blood by Pulse oximetry | `%` | `Observation` (night SpO₂ summary) | https://loinc.org/59408-5 | 29/11/2026 |
+| Oxygen desaturation index (ODI) | LOINC | `90567-9` | Oxygen desaturation index | `/h` | `Observation` (ODI3) | https://loinc.org/90567-9 | 29/11/2026 |
+| Pulse rate | LOINC | `8867-4` | Heart rate | `/min` | not sent yet (the summary has no pulse aggregate) | https://loinc.org/8867-4 | 29/11/2026 |
+| Obstructive sleep apnea | SNOMED CT | `78275009` | Obstructive sleep apnea syndrome | - | `RiskAssessment.prediction.outcome` | https://snomedbrowser.org/ (search `78275009`) | 29/11/2026 |
+| Sleep apnea | SNOMED CT | `73430006` | Sleep apnea | - | not used (kept as the broader concept) | https://snomedbrowser.org/ (search `73430006`) | 29/11/2026 |
+| Polysomnography | SNOMED CT | `60554003` | Polysomnography | - | `ServiceRequest.code` (referral) | https://snomedbrowser.org/ (search `60554003`) | 29/11/2026 |
+| Pulse oximeter (device) | SNOMED CT | `448703006` | Pulse oximeter | - | `Device.type` | https://snomedbrowser.org/ (search `448703006`) | 29/11/2026 |
 
 Other HL7 code systems used (from the FHIR R4 spec):
 
