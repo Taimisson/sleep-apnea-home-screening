@@ -350,8 +350,7 @@ def run_app():
         else:
             note = st.text_area("Nurse note (optional)", key=f"note-{n['report_id']}")
             for code, label in DECISIONS.items():
-                kind = "primary" if code == n["suggested_action"] else "secondary"
-                if st.button(label, key=f"{code}-{n['report_id']}", type=kind, width="stretch"):
+                if st.button(label, key=f"{code}-{n['report_id']}", width="stretch"):
                     try:
                         new_status = save_review(n["report_id"], code, note.strip())
                     except (requests.RequestException, RuntimeError) as e:
