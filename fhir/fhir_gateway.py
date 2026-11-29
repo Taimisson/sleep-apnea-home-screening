@@ -273,7 +273,8 @@ def decision_to_bundle(msg):
 
 # ---------- conversa com o hapi ----------
 
-HEADERS = {"Content-Type": "application/fhir+json", "Accept": "application/fhir+json"}
+# no-cache: o hapi guarda o resultado de buscas iguais por ~1 min, e a fila mostraria noite ja revisada
+HEADERS = {"Content-Type": "application/fhir+json", "Accept": "application/fhir+json", "Cache-Control": "no-cache"}
 
 
 # manda o bundle e devolve o transaction-response

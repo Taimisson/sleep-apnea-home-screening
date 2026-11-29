@@ -155,6 +155,16 @@ def review_bundle(dr, risk, decision, note=""):
     nurse_urn = f"urn:uuid:{uuid.uuid4()}"
     dr_ref = f"DiagnosticReport/{dr['id']}"
 
+    # cada noite eh revisada uma vez so (evita pedido de polissonografia e proveniencia duplicados)
+    if dr.get("status") != "preliminary":
+        raise ValueError(f"{dr_ref} already reviewed (status {dr.get('status')})")
+
+    # PUT so passa se ninguem mudou o laudo desde a leitura (duas abas ou dois cliques)
+    put = {"method": "PUT", "url": dr_ref}
+    version = dr.get("meta", {}).get("versionId")
+    if version:
+        put["ifMatch"] = f'W/"{version}"'
+
     # laudo vira final com a decisao humana registrada
     dr = dict(dr)
     dr.pop("meta", None)
@@ -177,7 +187,7 @@ def review_bundle(dr, risk, decision, note=""):
                       "name": [{"text": "Demo nurse (synthetic)"}]},
          "request": {"method": "POST", "url": "Practitioner",
                      "ifNoneExist": f"identifier={NURSE_ID_SYSTEM}|{NURSE_ID}"}},
-        {"fullUrl": f"{FHIR_BASE}/{dr_ref}", "resource": dr, "request": {"method": "PUT", "url": dr_ref}},
+        {"fullUrl": f"{FHIR_BASE}/{dr_ref}", "resource": dr, "request": put},
     ]
     targets = [{"reference": dr_ref}]
 
@@ -222,7 +232,13 @@ def save_review(dr_id, decision, note="", base=FHIR_BASE):
     dr = fhir_get(f"DiagnosticReport/{dr_id}", base=base)
     night_id = next((i["value"] for i in dr.get("identifier", []) if i["system"] == NIGHT_ID_SYSTEM), None)
     risk = load_risk(night_id, base) if night_id else None
-    r = requests.post(base, json=review_bundle(dr, risk, decision, note), headers=HEADERS, timeout=TIMEOUT_S)
+    try:
+        bundle = review_bundle(dr, risk, decision, note)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
+    r = requests.post(base, json=bundle, headers=HEADERS, timeout=TIMEOUT_S)
+    if r.status_code in (409, 412):
+        raise RuntimeError(f"DiagnosticReport/{dr_id} was changed by someone else; refresh and check")
     if r.status_code >= 400:
         raise RuntimeError(f"HAPI recusou a revisao ({r.status_code}): {r.text[:300]}")
     # GET de volta pra confirmar
@@ -258,6 +274,10 @@ def run_app():
         st.error(f"Could not reach the FHIR server at {FHIR_BASE}: {e}")
         st.caption(FOOTER)
         return
+
+    # mensagem da ultima revisao salva (mostrada depois do rerun)
+    if "saved_msg" in st.session_state:
+        st.success(st.session_state.pop("saved_msg"))
 
     # ---- tela 1: fila ----
     st.subheader("Review queue" if status == "preliminary" else "Reviewed nights")
@@ -334,13 +354,17 @@ def run_app():
                 if st.button(label, key=f"{code}-{n['report_id']}", type=kind, width="stretch"):
                     try:
                         new_status = save_review(n["report_id"], code, note.strip())
-                        cached_reports.clear()
-                        agree = "agrees" if code == n["suggested_action"] else "disagrees"
-                        st.success(f"Saved: DiagnosticReport/{n['report_id']} is now '{new_status}'; "
-                                   f"nurse {agree} with the suggestion"
-                                   + (" - ServiceRequest for polysomnography created." if code == "refer" else "."))
                     except (requests.RequestException, RuntimeError) as e:
+                        cached_reports.clear()
                         st.error(f"Could not save: {e}")
+                    else:
+                        agree = "agrees" if code == n["suggested_action"] else "disagrees"
+                        st.session_state["saved_msg"] = (
+                            f"Saved: {n['patient_id']} - DiagnosticReport/{n['report_id']} is now '{new_status}'; "
+                            f"nurse {agree} with the suggestion"
+                            + (" - ServiceRequest for polysomnography created." if code == "refer" else "."))
+                        cached_reports.clear()
+                        st.rerun()
 
     st.divider()
     st.caption(FOOTER)
@@ -382,6 +406,17 @@ def self_test():
     assert types == ["Practitioner", "DiagnosticReport", "ServiceRequest", "Provenance"]
     new_dr = rb["entry"][1]["resource"]
     assert new_dr["status"] == "final" and ext_value(new_dr, EXT_NURSE_AGREES) is True
+
+    # PUT com ifMatch quando o laudo veio do servidor com versao
+    rb = review_bundle({**dr, "meta": {"versionId": "3"}}, risk, "discharge")
+    assert rb["entry"][1]["request"]["ifMatch"] == 'W/"3"'
+
+    # laudo ja revisado nao pode ser revisado de novo
+    try:
+        review_bundle(new_dr, risk, "discharge")
+        raise AssertionError("revisou duas vezes")
+    except ValueError:
+        pass
 
     # enfermeiro discorda: sem pedido de polissonografia, discordancia registrada
     rb = review_bundle(dr, risk, "repeat")
