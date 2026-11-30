@@ -74,23 +74,28 @@ streamlit run dashboard/app.py                     # opens http://localhost:8501
 python iot/publisher.py --subject 002 --speed 120  # last: plays night 002 at 120x
 ```
 
-What to expect for night 002: the edge publishes `odi3_per_h` 19.9 and `valid_hours` 6.23, the decision service logs `ucddb002: refer (...)`, the gateway logs `ucddb002: bundle ok (7 recursos) -> DiagnosticReport/<id> preliminary`, and the night appears in the dashboard queue. Clicking a button sets the report to `final` and records the nurse decision.
+What to expect for night 002: the edge publishes `odi3_per_h` 19.9 and `valid_hours` 6.22, the decision service logs `ucddb002: refer (...)`, the gateway logs `ucddb002: bundle ok (7 recursos) -> DiagnosticReport/<id> preliminary`, and the night appears in the dashboard queue. Clicking a button sets the report to `final` and records the nurse decision.
 
-Demo scenarios:
+Demo scenarios (with the services above running, play one night per scenario as the last command):
 
-| Scenario | Night | Expected |
-|---|---|---|
-| Refer | 002 (AHI 23) | ODI3 19.9/h -> `refer` |
-| Discharge | 018 (AHI 2) or 022 (AHI 7) | ODI3 0.0 or 3.1/h -> `discharge` |
-| Repeat | night with injected artifacts (`iot/inject_artifacts.py`) | `valid_hours` < 4 -> `repeat` |
+| Scenario | Night | Command | Expected |
+|---|---|---|---|
+| Refer | 002 (AHI 23) | `python iot/publisher.py --subject 002 --speed 120` | ODI3 19.9/h -> `refer` |
+| Discharge | 018 (AHI 2) | `python iot/publisher.py --subject 018 --speed 120` | ODI3 0.0/h -> `discharge` |
+| Repeat | 010 (AHI 34) with heavy injected artifacts | `python iot/inject_artifacts.py --publish --subject 010 --profile heavy --speed 120` | 3.65 h of valid signal (< 4 h) -> `repeat`, even though the clean night would be `refer` |
 
-Quick tests (no broker or server needed; each prints `tudo certo`):
+Each night is stored only once in FHIR (conditional create): playing a night that is already on the server does not change it, and the gateway logs `noite ja registrada`. Use a different night for each scenario, or start from an empty FHIR server (command below).
+
+Quick tests (no broker or server needed; the ones marked with `*` read the UCDDB data; each prints `tudo certo`). The tests live inside each file (`__main__` or `--self-test`), so there is no separate `tests/` folder.
 
 ```bash
-python common/features.py
+python ai/load_ucddb.py                    # *
+python common/features.py                  # *
 python ai/decision_service.py
-python iot/publisher.py --self-test
-python iot/edge_consumer.py --self-test
+python iot/publisher.py --self-test        # *
+python iot/quality_gate.py                 # *
+python iot/edge_consumer.py --self-test    # *
+python iot/inject_artifacts.py --self-test # *
 python fhir/fhir_gateway.py --self-test
 python dashboard/app.py --self-test
 ```
@@ -102,9 +107,11 @@ To start the demo with an empty FHIR server: `docker compose rm -sf hapi && dock
 ## Reproducing the evaluation
 
 ```bash
-python ai/baseline_rule.py
-python ai/train_window_model.py
-python ai/evaluate.py
+python ai/baseline_rule.py         # rule on the 25 nights
+python ai/train_window_model.py    # window model, leave-one-subject-out (1-2 min)
+python ai/evaluate.py              # Bland-Altman, PPV/NPV, figures
+python iot/inject_artifacts.py     # artifact injection test on the 25 nights (a few minutes)
+python iot/byte_count.py           # raw stream vs night summary size
 ```
 
 Results go to `docs/results/` and figures to `docs/figures/`. Summary (25 UCDDB nights, AHI >= 15/h as reference):
@@ -113,6 +120,8 @@ Results go to `docs/results/` and figures to `docs/figures/`. Summary (25 UCDDB 
 - **Window model (logistic regression, leave-one-subject-out):** AUC 0.86 ± 0.06 per 60 s window; at night level 19/25, below the rule (Riley et al. 2020: about 379 nights would be needed, we have 25), so the decision stays with the rule.
 - **Bland-Altman ODI3 vs AHI:** bias -2.7/h, limits -17.3 to +11.8/h. Good for screening, not a replacement for polysomnography.
 - **PPV / NPV:** primary care (prevalence 15%) 0.47 / 0.98; referred cohort (56%) 0.87 / 0.90. In 1,000 people at a primary care unit: 294 referrals, 155 false positives, 11 missed.
+- **Artifact test (25 nights):** the quality gate caught 93% (moderate) and 97% (heavy) of the injected artifact seconds; with moderate artifacts all 25 decisions stayed the same as on the clean night; with heavy artifacts the system without the gate referred all 25 nights, and with the gate all 25 became `repeat`.
+- **Data volume:** a full night is 9.90 MB of raw MQTT payload against 655 bytes of night summary (about 15,000 times less).
 
 ## How it works
 
@@ -129,7 +138,7 @@ Results go to `docs/results/` and figures to `docs/figures/`. Summary (25 UCDDB 
 ```
 ai/          data loader, rule, window model, evaluation, decision service (MQTT)
 common/      features.py: 1 Hz, invalid mask, desaturations, night summary (shared by edge and AI)
-iot/         publisher (replay), quality gate, edge consumer, mosquitto.conf
+iot/         publisher (replay), quality gate, edge consumer, artifact test, byte count, mosquitto.conf
 fhir/        FHIR gateway (MQTT -> HAPI) and codes.md
 dashboard/   Streamlit nurse review screen (reads from HAPI)
 data/        how to download UCDDB (data itself is not versioned)

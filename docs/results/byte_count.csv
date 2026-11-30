@@ -1,0 +1,2 @@
+subject,raw_messages,raw_payload_mean_bytes,stream_payload_bytes,stream_mqtt_bytes,stream_tcpip_est_bytes,summary_payload_bytes,summary_mqtt_bytes,summary_tcpip_est_bytes,reduction_factor_payload,reduction_pct_payload,reduction_factor_mqtt,odi3_per_h
+002,22470,440.4,9896091,10592701,11491581,655,696,776,15109,99.993,15219,19.9

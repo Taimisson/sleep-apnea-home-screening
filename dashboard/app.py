@@ -330,7 +330,8 @@ def run_app():
         st.markdown("**Desaturations (>= 3%) per hour of recording**")
         if n["events_per_hour"]:
             start = datetime.fromisoformat(n["night_start"])
-            hours = [f"{(start + timedelta(hours=i)).strftime('%Hh')} ({i + 1})" for i in range(len(n["events_per_hour"]))]
+            # rotulo comeca pelo numero da hora (01, 02...) pq o grafico ordena em ordem alfabetica
+            hours = [f"{i + 1:02d} ({(start + timedelta(hours=i)).strftime('%Hh')})" for i in range(len(n["events_per_hour"]))]
             st.bar_chart(pd.DataFrame({"hour": hours, "events": n["events_per_hour"]}), x="hour", y="events")
         st.caption(f"ODI4 {n.get('odi4')} /h · {n.get('n_desat')} desaturations · method: {n.get('method')}")
         st.caption("The full SpO2 curve stays on the patient's device (edge); only aggregates reach the server.")
