@@ -294,6 +294,15 @@ def location_of(resp, rtype):
     return None
 
 
+# o recurso foi criado agora? 201 = criou; 200 = ja existia (ifNoneExist achou a mesma noite)
+def created_now(resp, rtype):
+    for e in resp.get("entry", []):
+        r = e.get("response", {})
+        if r.get("location", "").startswith(rtype + "/"):
+            return r.get("status", "").startswith("201")
+    return False
+
+
 # GET de volta: prova que gravou (busca encadeada pelo identifier do paciente)
 def fetch_back(patient_id, base=FHIR_BASE):
     params = {"subject:Patient.identifier": f"{PATIENT_ID_SYSTEM}|{patient_id}",
@@ -325,8 +334,13 @@ def handle_decision(msg, base=FHIR_BASE, verbose=True):
     resp = post_bundle(bundle, base)
     dr = location_of(resp, "DiagnosticReport")
     n = len(bundle["entry"])
-    print(f"{msg['patient_id']}: bundle ok ({n} recursos) -> {dr} preliminary "
-          f"(sugestao: {msg['suggested_action']})", flush=True)
+    if created_now(resp, "DiagnosticReport"):
+        print(f"{msg['patient_id']}: bundle ok ({n} recursos) -> {dr} preliminary "
+              f"(sugestao: {msg['suggested_action']})", flush=True)
+    else:
+        # mesma noite reentregue: o hapi devolve o que ja tinha e nada muda (sem duplicar)
+        print(f"{msg['patient_id']}: noite ja registrada em {dr}, nada gravado de novo "
+              f"(sugestao recebida: {msg['suggested_action']})", flush=True)
     if verbose:
         print_fetch_back(fetch_back(msg["patient_id"], base))
     return dr
@@ -440,6 +454,12 @@ def self_test():
     assert "null" not in json.dumps(bb) and "NaN" not in json.dumps(bb)
     bodi = next(e["resource"] for e in bb["entry"] if e["resource"].get("code", {}).get("coding", [{}])[0].get("code") == "90567-9")
     assert "dataAbsentReason" in bodi and "valueQuantity" not in bodi
+
+    # resposta do hapi: 201 = noite nova, 200 = noite ja registrada (log diferente)
+    nova = {"entry": [{"response": {"status": "201 Created", "location": "DiagnosticReport/7/_history/1"}}]}
+    repetida = {"entry": [{"response": {"status": "200 OK", "location": "DiagnosticReport/7/_history/1"}}]}
+    assert created_now(nova, "DiagnosticReport") and not created_now(repetida, "DiagnosticReport")
+    assert location_of(repetida, "DiagnosticReport") == "DiagnosticReport/7"
 
     print(json.dumps(odi, indent=2))
     print("tudo certo")
