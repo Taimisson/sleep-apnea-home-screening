@@ -16,6 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.features import detect_desaturations, night_summary, to_1hz
 from iot.quality_gate import quality_gate
 
+# modelo de janela da IA roda aqui no edge (so sai a contagem de minutos, nunca o sinal)
+# se o modelo nao estiver disponivel a noite segue so com a regra
+try:
+    from ai.window_model import score_night
+except Exception as e:  # sklearn/joblib ou o arquivo do modelo faltando
+    print(f"modelo de janela indisponivel ({e}), seguindo so com a regra", flush=True)
+    score_night = None
+
 # topicos e qos (contrato 4.1, 4.2 e 4.3)
 RAW_TOPIC = "home/+/oximeter/raw"
 CONTROL_TOPIC = "home/+/oximeter/control"
@@ -109,6 +117,12 @@ def gate_span(buf, first, last):
 def build_summary(buf, first, last):
     spo2_1hz, gate = gate_span(buf, first, last)
     summ = night_summary(spo2_1hz, gate["invalid"])
+    ml = {}
+    if score_night is not None:
+        try:
+            ml = score_night(spo2_1hz, gate["invalid"])
+        except Exception as e:
+            print(f"{buf.patient_id}: modelo de janela falhou ({e}), resumo sai so com a regra", flush=True)
     return json_safe({
         "patient_id": buf.patient_id,
         "device_id": buf.device_id,
@@ -118,6 +132,7 @@ def build_summary(buf, first, last):
         "missing_seconds": gate["missing_seconds"],
         "algorithm_version": ALGORITHM_VERSION,
         **summ,
+        **ml,
     })
 
 
@@ -187,7 +202,8 @@ class Edge:
         summary = build_summary(buf, first, last)
         self.log(f"{patient_id}: noite {first}-{last}, {summary['missing_seconds']} s faltando, "
                  f"{buf.duplicates} duplicadas -> ODI3 {summary['odi3_per_h']}/h, "
-                 f"{summary['valid_hours']} h validas")
+                 f"{summary['valid_hours']} h validas"
+                 + (f", modelo: {summary['ml_event_minutes_per_h']} min com evento/h" if "ml_model" in summary else ""))
         return summary, buf
 
     # buffer so sai depois q o broker confirmou o resumo (puback do qos 1)
@@ -256,6 +272,9 @@ def self_test():
                 "missing_seconds", "algorithm_version", "recorded_hours", "valid_hours",
                 "valid_fraction", "n_desat_3pct", "odi3_per_h", "odi4_per_h", "mean_spo2",
                 "nadir_spo2", "t90_min", "events_per_hour", "criteria"}
+    # saida do modelo de janela (so quando o modelo esta disponivel)
+    if score_night is not None:
+        contract |= {"ml_model", "ml_event_minutes_per_h", "ml_minutes_per_hour"}
 
     # mensagens como chegam do broker (passa pelo json)
     def msgs(rec, sid, seqs):

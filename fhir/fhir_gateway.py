@@ -174,6 +174,16 @@ def decision_to_bundle(msg):
         ],
         "note": [{"text": "ODI from home pulse oximetry; not equivalent to the polysomnography AHI"}],
     }
+    # saida do modelo de janela da IA (rodou no edge): informacao de apoio, a sugestao vem da regra
+    if s.get("ml_model"):
+        odi["component"] += [
+            {"code": local("window-model-event-minutes",
+                           f"Minutes with apnea/hypopnea per hour of valid signal ({s['ml_model']}, supporting information)"),
+             **value_or_absent(s.get("ml_event_minutes_per_h"), "/h")},
+            {"code": local("window-model-minutes-per-hour", "Minutes with apnea/hypopnea per hour of recording (window model)"),
+             "valueSampledData": {"origin": quantity(0, "min"), "period": 3600000, "dimensions": 1,
+                                  "data": " ".join(str(int(x)) for x in s.get("ml_minutes_per_hour") or []) or "E"}},
+        ]
 
     # SpO2 da noite: media, nadir e T90
     spo2 = {
@@ -402,6 +412,8 @@ EXAMPLE_DECISION = {
         "mean_spo2": 93.8, "nadir_spo2": 85.0, "t90_min": 2.1,
         "events_per_hour": [4, 34, 0, 32, 46, 7, 1],
         "criteria": "desat >= 3% vs max of previous 60 s, duration >= 10 s",
+        "ml_model": "window-logistic-v1", "ml_event_minutes_per_h": 19.3,
+        "ml_minutes_per_hour": [4, 36, 1, 33, 42, 3, 1],
     },
 }
 
@@ -432,6 +444,9 @@ def self_test():
     odi = next(o for o in obs if o["code"]["coding"][0]["code"] == "90567-9")
     assert odi["valueQuantity"]["value"] == 19.9 and odi["valueQuantity"]["code"] == "/h"
     assert odi["component"][2]["valueSampledData"]["data"] == "4 34 0 32 46 7 1"
+    # saida do modelo de janela vem junto, como componente de apoio
+    assert odi["component"][3]["valueQuantity"]["value"] == 19.3
+    assert odi["component"][4]["valueSampledData"]["data"] == "4 36 1 33 42 3 1"
     spo2 = next(o for o in obs if o["code"]["coding"][0]["code"] == "59408-5")
     assert [c["valueQuantity"]["value"] for c in spo2["component"]] == [93.8, 85.0, 2.1]
     assert res["RiskAssessment"]["prediction"][0]["outcome"]["coding"][0]["code"] == "78275009"
