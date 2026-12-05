@@ -2,6 +2,7 @@
 # so agregados (o sinal bruto nao sai do edge); a decisao final eh humana e fica registrada
 # rodar: streamlit run dashboard/app.py   |   teste rapido: python dashboard/app.py --self-test
 
+import html
 import json
 import sys
 import uuid
@@ -176,7 +177,7 @@ def review_bundle(dr, risk, decision, note=""):
     dr["conclusionCode"] = [{"coding": [coding(LOCAL_CS, f"decision-{decision}", DECISIONS[decision])]}]
     agree_txt = "agrees with" if agrees else "disagrees with"
     dr["conclusion"] = (f"Nurse decision: {DECISIONS[decision]} ({agree_txt} the system suggestion '{suggested}'). "
-                        + (f"Note: {note}. " if note else "")
+                        + (f"Note: {note.rstrip('.')}. " if note else "")
                         + "Decision made by the health professional; system output was a screening suggestion.")
 
     entries = [
@@ -247,32 +248,102 @@ def save_review(dr_id, decision, note="", base=FHIR_BASE):
 
 # ---------- tela (streamlit) ----------
 
+# paleta da tela (a mesma dos graficos do relatorio)
+BLUE = "#257de0"
+INK, MUTED, LINE = "#1f2933", "#5b6675", "#e3e8ef"
+
+# cor de cada acao: (fundo do selo, texto do selo, borda do cartao)
+# o selo sempre tem o nome escrito, entao a cor nunca eh a unica pista
+ACTION_COLORS = {
+    "refer": ("#fde8dd", "#b34712", "#f47230"),
+    "repeat": ("#fdf3d0", "#8a6400", "#e0a100"),
+    "discharge": ("#d6f5ee", "#00775f", "#00b894"),
+}
+NEUTRAL = ("#eef1f5", "#3e4c59", "#9aa5b1")
+SHORT = {"refer": "Refer", "repeat": "Repeat", "discharge": "Discharge"}
+
+CSS = f"""
+<style>
+.block-container {{padding-top: 2.2rem; padding-bottom: 2rem; max-width: 1380px;}}
+[data-testid="stMetric"] {{background: #fff; border: 1px solid {LINE}; border-radius: 12px;
+    padding: 14px 18px; box-shadow: 0 1px 2px rgba(16, 24, 40, .05);}}
+[data-testid="stMetricLabel"] p {{color: {MUTED}; font-size: .85rem;}}
+.app-header {{display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem;
+    border-bottom: 1px solid {LINE}; padding-bottom: .9rem; margin-bottom: 1.3rem;}}
+.app-header .title {{font-size: 1.75rem; font-weight: 700; color: {INK}; line-height: 1.2;}}
+.app-header .sub {{color: {MUTED}; font-size: .95rem; margin-top: .25rem;}}
+.app-header .server {{color: {MUTED}; font-size: .85rem; text-align: right;}}
+.section {{font-size: 1.1rem; font-weight: 700; color: {INK}; margin: .4rem 0 .6rem;}}
+.pill {{display: inline-block; padding: 2px 11px; border-radius: 999px; font-weight: 600; font-size: .82rem;
+    vertical-align: middle;}}
+.card {{background: #fff; border: 1px solid {LINE}; border-radius: 12px; padding: 16px 18px; margin-bottom: 12px;}}
+.suggest {{border-left: 6px solid var(--c);}}
+.suggest .label {{font-size: 1.15rem; font-weight: 700; color: var(--fg); margin-bottom: 4px;}}
+.suggest .why {{color: {INK};}}
+.suggest .rule {{color: {MUTED}; font-size: .82rem; margin-top: 8px;}}
+.night-title {{font-size: 1.3rem; font-weight: 700; color: {INK}; margin: .2rem 0 .8rem;}}
+.night-title .when {{font-weight: 400; color: {MUTED}; font-size: 1rem; margin-left: .4rem;}}
+.note-odi {{background: #f1f6fd; border: 1px solid #cfe0f6; color: #1d4f8c; border-radius: 10px;
+    padding: 9px 14px; font-size: .88rem; margin: .8rem 0;}}
+.footer {{color: #7b8794; font-size: .8rem; border-top: 1px solid {LINE}; padding-top: .8rem; margin-top: 1.6rem;}}
+.brand {{font-weight: 700; font-size: 1.05rem; color: {INK};}}
+.brand-sub {{color: {MUTED}; font-size: .82rem; margin-bottom: .8rem;}}
+</style>
+"""
+
+
+# selo colorido com o nome da acao
+def pill(action):
+    bg, fg, _ = ACTION_COLORS.get(action, NEUTRAL)
+    return f'<span class="pill" style="background:{bg};color:{fg}">{SHORT.get(action, action or "-")}</span>'
+
+
+# cartao da sugestao do sistema (borda na cor da acao)
+def suggestion_html(action, rationale="", method=""):
+    _, fg, border = ACTION_COLORS.get(action, NEUTRAL)
+    return (f'<div class="card suggest" style="--c:{border};--fg:{fg}">'
+            f'<div class="label">{html.escape(DECISIONS.get(action, str(action)))}</div>'
+            f'<div class="why">{html.escape(rationale)}</div>'
+            f'<div class="rule">{html.escape(method)}</div></div>')
+
+
 def fmt_dt(iso):
     return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M")
 
 
 def run_app():
+    import altair as alt
     import pandas as pd
     import streamlit as st
 
-    st.set_page_config(page_title="Sleep apnea screening - review", layout="wide")
-    st.title("Home oximetry screening - nurse review")
+    st.set_page_config(page_title="Sleep apnea screening - review", page_icon=":material/monitor_heart:",
+                       layout="wide")
+    st.markdown(CSS, unsafe_allow_html=True)
 
     @st.cache_data(ttl=5)
     def cached_reports(status):
         return load_reports(status)
 
-    view = st.sidebar.radio("List", ["Review queue (preliminary)", "Reviewed (final)"])
-    status = "preliminary" if view.startswith("Review") else "final"
-    st.sidebar.caption(f"FHIR server: {FHIR_BASE}")
-    if st.sidebar.button("Refresh"):
+    # ---- barra lateral ----
+    st.sidebar.markdown('<div class="brand">OSA home screening</div>'
+                        '<div class="brand-sub">Overnight pulse oximetry · nurse review</div>', unsafe_allow_html=True)
+    view = st.sidebar.radio("Show", ["Review queue", "Reviewed nights"])
+    status = "preliminary" if view == "Review queue" else "final"
+    if st.sidebar.button("Refresh", width="stretch"):
         cached_reports.clear()
+    st.sidebar.caption("Nights replayed from UCDDB as a home oximeter. Patients are synthetic and identified "
+                       "only by the dataset ID.")
+
+    st.markdown(f'<div class="app-header"><div><div class="title">Home oximetry screening</div>'
+                f'<div class="sub">Nurse review at the primary care unit · each night reviewed within '
+                f'{REVIEW_DEADLINE_H} h</div></div>'
+                f'<div class="server">FHIR server<br><code>{FHIR_BASE}</code></div></div>', unsafe_allow_html=True)
 
     try:
         nights = cached_reports(status)
     except requests.RequestException as e:
         st.error(f"Could not reach the FHIR server at {FHIR_BASE}: {e}")
-        st.caption(FOOTER)
+        st.markdown(f'<div class="footer">{FOOTER}</div>', unsafe_allow_html=True)
         return
 
     # mensagem da ultima revisao salva (mostrada depois do rerun)
@@ -280,76 +351,122 @@ def run_app():
         st.success(st.session_state.pop("saved_msg"))
 
     # ---- tela 1: fila ----
-    st.subheader("Review queue" if status == "preliminary" else "Reviewed nights")
+    now = datetime.now(timezone.utc)
+    overdue = [n for n in nights if deadline(n["night_end"]) < now] if status == "preliminary" else []
+    k = st.columns(4)
+    if status == "preliminary":
+        k[0].metric("Waiting for review", len(nights))
+        k[1].metric("Suggested referral", sum(n["suggested_action"] == "refer" for n in nights))
+        k[2].metric("Suggested repeat", sum(n["suggested_action"] == "repeat" for n in nights))
+        k[3].metric("Overdue (> 72 h)", len(overdue))
+    else:
+        agreed = sum(bool(n.get("nurse_agrees")) for n in nights)
+        k[0].metric("Reviewed nights", len(nights))
+        k[1].metric("Referred to polysomnography", sum(n.get("nurse_decision") == "refer" for n in nights))
+        k[2].metric("Nurse agreed with suggestion", f"{agreed}/{len(nights)}" if nights else "-")
+        k[3].metric("Repeated or discharged", sum(n.get("nurse_decision") in ("repeat", "discharge") for n in nights))
+
+    st.markdown(f'<div class="section">{"Review queue" if status == "preliminary" else "Reviewed nights"}</div>',
+                unsafe_allow_html=True)
     if not nights:
-        st.info("No nights here yet.")
-        st.caption(FOOTER)
+        st.info("No nights here yet. Play a night with iot/publisher.py and press Refresh.")
+        st.markdown(f'<div class="footer">{FOOTER}</div>', unsafe_allow_html=True)
         return
 
-    now = datetime.now(timezone.utc)
     rows = []
     for n in nights:
         dl = deadline(n["night_end"])
-        left_h = (dl - now).total_seconds() / 3600
+        late = dl < now and status == "preliminary"
         rows.append({
             "Patient": n["patient_id"],
             "Night": fmt_dt(n["night_start"]),
-            "System suggestion": n["suggested_action"],
+            "Suggestion": SHORT.get(n["suggested_action"], n["suggested_action"]),
             "ODI3 (/h)": n.get("odi3"),
             "Valid hours": n.get("valid_hours"),
-            "Review by (72 h)": fmt_dt(dl.isoformat()) + (" - OVERDUE" if left_h < 0 and status == "preliminary" else ""),
-            "Nurse decision": n.get("nurse_decision") or "-",
+            "Review by": fmt_dt(dl.isoformat()) + (" (overdue)" if late else ""),
+            "Nurse decision": SHORT.get(n.get("nurse_decision"), "-"),
             "Report": f"DiagnosticReport/{n['report_id']}",
         })
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    def color_action(v):
+        code = next((c for c, t in SHORT.items() if t == v), None)
+        if code is None:
+            return ""
+        bg, fg, _ = ACTION_COLORS[code]
+        return f"background-color: {bg}; color: {fg}; font-weight: 600"
 
-    labels = {f"{n['patient_id']} - {fmt_dt(n['night_start'])} - suggestion: {n['suggested_action']}": n for n in nights}
+    table = pd.DataFrame(rows).style.map(color_action, subset=["Suggestion", "Nurse decision"])
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "ODI3 (/h)": st.column_config.NumberColumn(format="%.1f"),
+        "Valid hours": st.column_config.ProgressColumn(min_value=0, max_value=8, format="%.2f h"),
+    })
+
+    labels = {f"{n['patient_id']} · {fmt_dt(n['night_start'])} · suggestion: {SHORT.get(n['suggested_action'])}": n
+              for n in nights}
     n = labels[st.selectbox("Open night", list(labels))]
 
     # ---- tela 2: detalhe ----
     st.divider()
-    st.subheader(f"{n['patient_id']} - night of {fmt_dt(n['night_start'])} to {fmt_dt(n['night_end'])}")
+    st.markdown(f'<div class="night-title">{n["patient_id"]} {pill(n["suggested_action"])}'
+                f'<span class="when">night of {fmt_dt(n["night_start"])} to {fmt_dt(n["night_end"])}</span></div>',
+                unsafe_allow_html=True)
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("ODI3", f"{n.get('odi3')} /h", odi_band(n.get("odi3")), delta_color="off")
+    c1.metric("ODI3", f"{n.get('odi3')} /h", odi_band(n.get("odi3")), delta_color="off", delta_arrow="off")
     c2.metric("Valid signal", f"{n.get('valid_hours')} h",
-              f"{(1 - (n.get('valid_fraction') or 0)) * 100:.1f}% discarded", delta_color="off")
-    c3.metric("Mean SpO2 / nadir", f"{n.get('mean_spo2')}% / {n.get('nadir_spo2')}%")
-    c4.metric("T90", f"{n.get('t90_min')} min")
-    st.warning("ODI is not the polysomnography AHI. It counts oxygen desaturations from a home oximeter only.")
+              f"{(1 - (n.get('valid_fraction') or 0)) * 100:.1f}% discarded", delta_color="off", delta_arrow="off")
+    c3.metric("Mean SpO2", f"{n.get('mean_spo2')}%", f"nadir {n.get('nadir_spo2')}%", delta_color="off",
+              delta_arrow="off")
+    t90_share = (n.get("t90_min") or 0) / (n["valid_hours"] * 60) * 100 if n.get("valid_hours") else 0
+    c4.metric("Time below 90%", f"{n.get('t90_min')} min", f"{t90_share:.1f}% of valid signal", delta_color="off",
+              delta_arrow="off")
 
     if (n.get("valid_hours") or 0) < 4:
         st.error(f"Only {n.get('valid_hours')} h of valid signal (minimum 4 h). The night may need to be repeated.")
     elif (n.get("valid_fraction") or 1) < 0.8:
         st.warning(f"{(1 - n['valid_fraction']) * 100:.0f}% of the night was discarded by the quality gate.")
-    if n.get("quality_note"):
-        st.caption(n["quality_note"])
+    st.markdown('<div class="note-odi">ODI is not the polysomnography AHI. It counts oxygen desaturations '
+                'from a home oximeter only.</div>', unsafe_allow_html=True)
 
-    left, right = st.columns([3, 2])
+    left, right = st.columns([3, 2], gap="large")
     with left:
-        st.markdown("**Desaturations (>= 3%) per hour of recording**")
+        st.markdown('<div class="section">Desaturations (≥ 3%) per hour of recording</div>', unsafe_allow_html=True)
         if n["events_per_hour"]:
             start = datetime.fromisoformat(n["night_start"])
-            # rotulo comeca pelo numero da hora (01, 02...) pq o grafico ordena em ordem alfabetica
-            hours = [f"{i + 1:02d} ({(start + timedelta(hours=i)).strftime('%Hh')})" for i in range(len(n["events_per_hour"]))]
-            st.bar_chart(pd.DataFrame({"hour": hours, "events": n["events_per_hour"]}), x="hour", y="events")
+            hours = [(start + timedelta(hours=i)).strftime("%Hh") for i in range(len(n["events_per_hour"]))]
+            df = pd.DataFrame({"hour": hours, "events": n["events_per_hour"]})
+            # sort=None mantem a ordem da noite (23h, 00h, 01h...)
+            bars = alt.Chart(df).mark_bar(color=BLUE, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+                x=alt.X("hour:N", sort=None, title=None, axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("events:Q", title="desaturations"),
+                tooltip=[alt.Tooltip("hour", title="hour"), alt.Tooltip("events", title="desaturations")])
+            cut = alt.Chart(pd.DataFrame({"y": [15]})).mark_rule(color="#7b8794", strokeDash=[4, 4]).encode(y="y:Q")
+            st.altair_chart((bars + cut).properties(height=270), width="stretch")
+            st.caption("Dashed line: 15 desaturations in one hour (the referral cut-off).")
         st.caption(f"ODI4 {n.get('odi4')} /h · {n.get('n_desat')} desaturations · method: {n.get('method')}")
-        st.caption("The full SpO2 curve stays on the patient's device (edge); only aggregates reach the server.")
+        if n.get("quality_note"):
+            with st.expander("Segments discarded by the quality gate"):
+                st.caption(n["quality_note"])
+        st.caption("The full SpO2 curve stays on the patient's device (edge). Only aggregates reach the server.")
 
     with right:
         risk = load_risk(n["night_id"]) if n["night_id"] else None
-        st.markdown("**System suggestion**")
-        txt = f"**{n['suggested_action']}**"
-        if risk:
-            txt += f" - {risk['prediction'][0].get('rationale', '')}  \n_{risk['method'].get('text', '')}_"
-        st.info(txt)
+        st.markdown('<div class="section">System suggestion</div>', unsafe_allow_html=True)
+        rationale = risk["prediction"][0].get("rationale", "") if risk else ""
+        method = risk["method"].get("text", "") if risk else ""
+        st.markdown(suggestion_html(n["suggested_action"], rationale, method), unsafe_allow_html=True)
 
         if status == "final":
             agree = "agreed" if n.get("nurse_agrees") else "disagreed"
-            st.success(f"Reviewed: {DECISIONS.get(n['nurse_decision'], n['nurse_decision'])} (nurse {agree} with the suggestion)")
-            st.caption(n["conclusion"])
+            st.markdown('<div class="section">Nurse decision</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="card">{pill(n.get("nurse_decision"))} '
+                        f'<b>{html.escape(DECISIONS.get(n.get("nurse_decision"), str(n.get("nurse_decision"))))}</b>'
+                        f'<div class="rule" style="color:{MUTED};margin-top:6px">Nurse {agree} with the suggestion.</div>'
+                        f'<div style="margin-top:8px">{html.escape(n.get("conclusion", ""))}</div></div>',
+                        unsafe_allow_html=True)
         else:
-            note = st.text_area("Nurse note (optional)", key=f"note-{n['report_id']}")
+            st.markdown('<div class="section">Your decision</div>', unsafe_allow_html=True)
+            note = st.text_area("Nurse note (optional)", key=f"note-{n['report_id']}", height=90)
+            # botoes com o mesmo peso: a tela nao empurra a sugestao do sistema
             for code, label in DECISIONS.items():
                 if st.button(label, key=f"{code}-{n['report_id']}", width="stretch"):
                     try:
@@ -360,14 +477,13 @@ def run_app():
                     else:
                         agree = "agrees" if code == n["suggested_action"] else "disagrees"
                         st.session_state["saved_msg"] = (
-                            f"Saved: {n['patient_id']} - DiagnosticReport/{n['report_id']} is now '{new_status}'; "
-                            f"nurse {agree} with the suggestion"
-                            + (" - ServiceRequest for polysomnography created." if code == "refer" else "."))
+                            f"Saved: {n['patient_id']} - DiagnosticReport/{n['report_id']} is now '{new_status}'. "
+                            f"Nurse {agree} with the suggestion"
+                            + (", and a ServiceRequest for polysomnography was created." if code == "refer" else "."))
                         cached_reports.clear()
                         st.rerun()
 
-    st.divider()
-    st.caption(FOOTER)
+    st.markdown(f'<div class="footer">{FOOTER}</div>', unsafe_allow_html=True)
 
 
 # ---------- teste rapido (sem streamlit nem rede) ----------
@@ -422,6 +538,10 @@ def self_test():
     rb = review_bundle(dr, risk, "repeat")
     assert "ServiceRequest" not in [e["resource"]["resourceType"] for e in rb["entry"]]
     assert ext_value(rb["entry"][1]["resource"], EXT_NURSE_AGREES) is False
+
+    # selos e cartao da tela sempre com o nome escrito
+    assert "Refer" in pill("refer") and "-" in pill(None)
+    assert "Repeat the night" in suggestion_html("repeat", "only 2.5 h", "rule")
 
     print("tudo certo")
 
