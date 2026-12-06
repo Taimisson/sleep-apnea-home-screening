@@ -108,6 +108,10 @@ def night_view(dr, included):
             sd = comps.get("desat-events-per-hour", {}).get("valueSampledData", {}).get("data", "")
             v["events_per_hour"] = [int(float(x)) for x in sd.split() if x not in ("E", "U", "L")]
             v["method"] = obs.get("method", {}).get("text", "")
+            # modelo de janela da IA (rodou no edge), quando veio no resumo
+            v["ml_per_h"] = comps.get("window-model-event-minutes", {}).get("valueQuantity", {}).get("value")
+            sd2 = comps.get("window-model-minutes-per-hour", {}).get("valueSampledData", {}).get("data", "")
+            v["ml_per_hour"] = [int(float(x)) for x in sd2.split() if x not in ("E", "U", "L")]
             v["device_ref"] = obs.get("device", {}).get("reference")
         elif code == "59408-5":
             v["mean_spo2"] = comps.get("mean-spo2", {}).get("valueQuantity", {}).get("value")
@@ -250,6 +254,7 @@ def save_review(dr_id, decision, note="", base=FHIR_BASE):
 
 # paleta da tela (a mesma dos graficos do relatorio)
 BLUE = "#257de0"
+MODEL_COLOR = "#f47230"
 INK, MUTED, LINE = "#1f2933", "#5b6675", "#e3e8ef"
 
 # cor de cada acao: (fundo do selo, texto do selo, borda do cartao)
@@ -437,11 +442,20 @@ def run_app():
             # sort=None mantem a ordem da noite (23h, 00h, 01h...)
             bars = alt.Chart(df).mark_bar(color=BLUE, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
                 x=alt.X("hour:N", sort=None, title=None, axis=alt.Axis(labelAngle=0)),
-                y=alt.Y("events:Q", title="desaturations"),
+                y=alt.Y("events:Q", title="per hour"),
                 tooltip=[alt.Tooltip("hour", title="hour"), alt.Tooltip("events", title="desaturations")])
             cut = alt.Chart(pd.DataFrame({"y": [15]})).mark_rule(color="#7b8794", strokeDash=[4, 4]).encode(y="y:Q")
-            st.altair_chart((bars + cut).properties(height=270), width="stretch")
-            st.caption("Dashed line: 15 desaturations in one hour (the referral cut-off).")
+            chart = bars + cut
+            if n.get("ml_per_hour") and len(n["ml_per_hour"]) == len(hours):
+                dm = pd.DataFrame({"hour": hours, "minutes": n["ml_per_hour"]})
+                line = alt.Chart(dm).mark_line(color=MODEL_COLOR, strokeWidth=2.5,
+                                               point=alt.OverlayMarkDef(color=MODEL_COLOR, size=70)).encode(
+                    x=alt.X("hour:N", sort=None), y=alt.Y("minutes:Q"),
+                    tooltip=[alt.Tooltip("hour", title="hour"), alt.Tooltip("minutes", title="minutes with event (model)")])
+                chart = bars + line + cut
+            st.altair_chart(chart.properties(height=270), width="stretch")
+            st.caption("Blue bars: desaturations counted by the rule. Orange line: minutes with an apnea or hypopnea "
+                       "according to the window model. Dashed line: 15 per hour (the referral cut-off).")
         st.caption(f"ODI4 {n.get('odi4')} /h · {n.get('n_desat')} desaturations · method: {n.get('method')}")
         if n.get("quality_note"):
             with st.expander("Segments discarded by the quality gate"):
@@ -454,6 +468,14 @@ def run_app():
         rationale = risk["prediction"][0].get("rationale", "") if risk else ""
         method = risk["method"].get("text", "") if risk else ""
         st.markdown(suggestion_html(n["suggested_action"], rationale, method), unsafe_allow_html=True)
+        if n.get("ml_per_h") is not None:
+            st.markdown(f'<div class="section">Machine-learning model</div>'
+                        f'<div class="card"><div style="font-size:1.6rem;font-weight:700;color:{INK};line-height:1.2">'
+                        f'{n["ml_per_h"]} /h</div><div style="color:{INK};margin-top:2px">minutes with apnea or '
+                        f'hypopnea per valid hour</div>'
+                        f'<div class="rule" style="color:{MUTED};margin-top:6px;font-size:.85rem">Logistic regression on 60 s '
+                        f'windows, run on the patient\'s device (AUC 0.86, leave-one-subject-out). Supporting information: '
+                        f'the suggestion above comes from the rule.</div></div>', unsafe_allow_html=True)
 
         if status == "final":
             agree = "agreed" if n.get("nurse_agrees") else "disagreed"
@@ -513,6 +535,7 @@ def self_test():
     assert v["patient_id"] == "ucddb002" and v["suggested_action"] == "refer"
     assert v["odi3"] == 19.9 and v["valid_hours"] == 6.23 and v["nadir_spo2"] == 85.0
     assert v["events_per_hour"] == [4, 34, 0, 32, 46, 7, 1]
+    assert v["ml_per_h"] == 19.3 and v["ml_per_hour"] == [4, 36, 1, 33, 42, 3, 1]
     assert odi_band(19.9).startswith("moderate") and odi_band(3.1).startswith("normal")
     assert deadline(v["night_end"]).isoformat() == "2026-12-10T06:25:34-03:00"
 

@@ -1,6 +1,6 @@
 # sleep-apnea-home-screening
 
-Home screening for obstructive sleep apnea with a consumer pulse oximeter: the night is processed on the edge (the patient's phone), only a small summary goes to the server, a simple rule **suggests** refer / repeat / discharge, the result is stored as **HL7 FHIR** resources, and a nurse reviews and decides.
+Home screening for obstructive sleep apnea with a consumer pulse oximeter: the night is processed on the edge (the patient's phone), only a small summary goes to the server, a simple rule **suggests** refer / repeat / discharge, a machine-learning model running on the edge reports the minutes with apnea or hypopnea as supporting information, the result is stored as **HL7 FHIR** resources, and a nurse reviews and decides.
 
 > ⚠️ **Research prototype, not a medical device.** The system gives a screening suggestion, not a diagnosis. The decision belongs to the health professional.
 
@@ -12,7 +12,7 @@ Course project (IoT + AI in health, UNISINOS, 2026). Data: UCDDB sleep apnea dat
 flowchart LR
     subgraph home["Patient's home (edge)"]
         P["iot/publisher.py<br/>oximeter replay (8 Hz, 1 msg/s)"]
-        E["iot/edge_consumer.py<br/>buffer + quality gate + night summary"]
+        E["iot/edge_consumer.py<br/>buffer + quality gate + window model + night summary"]
     end
     subgraph server["Health service (local machine in the demo)"]
         B[("Mosquitto<br/>MQTT broker")]
@@ -92,6 +92,7 @@ Quick tests (no broker or server needed; the ones marked with `*` read the UCDDB
 python ai/load_ucddb.py                    # *
 python common/features.py                  # *
 python ai/decision_service.py
+python ai/window_model.py                  # *
 python iot/publisher.py --self-test        # *
 python iot/quality_gate.py                 # *
 python iot/edge_consumer.py --self-test    # *
@@ -121,13 +122,15 @@ Results go to `docs/results/` and figures to `docs/figures/`. Summary (25 UCDDB 
 - **Bland-Altman ODI3 vs AHI:** bias -2.7/h, limits -17.3 to +11.8/h. Good for screening, not a replacement for polysomnography.
 - **PPV / NPV:** primary care (prevalence 15%) 0.47 / 0.98; referred cohort (56%) 0.87 / 0.90. In 1,000 people at a primary care unit: 294 referrals, 155 false positives, 11 missed.
 - **Artifact test (25 nights):** the quality gate caught 93% (moderate) and 97% (heavy) of the injected artifact seconds; with moderate artifacts all 25 decisions stayed the same as on the clean night; with heavy artifacts the system without the gate referred all 25 nights, and with the gate all 25 became `repeat`.
-- **Data volume:** a full night is 9.90 MB of raw MQTT payload against 655 bytes of night summary (about 15,000 times less).
+- **Data volume:** a full night is 9.90 MB of raw MQTT payload against 770 bytes of night summary, about 12,900 times less (655 bytes before the window-model output was added to the summary).
 
 ## How it works
 
 **IoT.** The publisher replays a UCDDB night at the oximeter rate (8 samples/s, one MQTT message per second with a sequence number and the original timestamp). The edge keeps a buffer per patient by `seq` (duplicates ignored, out-of-order put in place, missing seconds become `NaN`). At `end_of_night` it averages to 1 Hz, runs the quality gate (out of range, jumps > 4 points, missing, invalid pulse, 60 s windows with < 80% valid seconds are discarded, never interpolated) and publishes only the night summary. A full night is about 9.9 MB of raw messages against about 1 KB of summary.
 
 **AI.** A desaturation is a drop >= 3 points below the maximum of the previous 60 s lasting >= 10 s. ODI3 = desaturations per hour of **valid** signal. The pre-specified rule: `valid_hours < 4` -> repeat; `ODI3 >= 15/h` -> refer; otherwise discharge. The edge and the AI evaluation use the same code (`common/features.py`).
+
+The window model (logistic regression on 60 s windows, `ai/train_window_model.py`, AUC 0.86 leave-one-subject-out) also runs live on the edge through `ai/window_model.py`: after the quality gate it scores every valid window and adds only `ml_event_minutes_per_h` and `ml_minutes_per_hour` to the summary. The gateway stores them as components of the ODI3 Observation and the dashboard shows them next to the rule as supporting information. The suggested action still comes from the rule, because 25 nights are too few for a night-level model (Riley et al. 2020: about 379).
 
 **FHIR.** Each decision becomes one `transaction` Bundle with 7 resources: `Patient` (synthetic, only the UCDDB id), `Device` (consumer oximeter, patient-operated), three `Observation`s (ODI3 LOINC 90567-9, night SpO₂ LOINC 59408-5, signal quality with a local code), `RiskAssessment` (the suggestion, outcome SNOMED 78275009) and a `preliminary` `DiagnosticReport`. All POSTs are conditional (`ifNoneExist`), so a repeated MQTT delivery does not duplicate data. The nurse review sets the report to `final`, creates a `ServiceRequest` for polysomnography (SNOMED 60554003) when referring, and a `Provenance` that records the human review and whether the nurse agreed with the suggestion. Codes and how they were checked: [`fhir/codes.md`](fhir/codes.md).
 
@@ -136,7 +139,7 @@ Results go to `docs/results/` and figures to `docs/figures/`. Summary (25 UCDDB 
 ## Folder structure
 
 ```
-ai/          data loader, rule, window model, evaluation, decision service (MQTT)
+ai/          data loader, rule, window model (training + live scoring), evaluation, decision service (MQTT)
 common/      features.py: 1 Hz, invalid mask, desaturations, night summary (shared by edge and AI)
 iot/         publisher (replay), quality gate, edge consumer, artifact test, byte count, mosquitto.conf
 fhir/        FHIR gateway (MQTT -> HAPI) and codes.md
